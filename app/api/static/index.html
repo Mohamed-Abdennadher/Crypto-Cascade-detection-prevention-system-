@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CASCADE — Autonomous Financial Swarm & Real-time Blackboard</title>
+  <meta name="description"
+    content="Real-time multi-agent financial risk intelligence, liquidation simulation, and consensus blackboard.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body class="dark-theme">
+  <!-- Top Navigation / Status Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="logo-box">
+        <span class="logo-icon">⚡</span>
+        <div class="logo-text">
+          <h1>CASCADE</h1>
+          <span class="sub-logo">Multi-Agent Risk Swarm</span>
+        </div>
+      </div>
+      <div class="ticker-pill">
+        <span class="asset-symbol" id="ticker-asset">BTC-USDT</span>
+        <span class="asset-price" id="ticker-price">$96,000.00</span>
+        <span class="regime-badge flat" id="ticker-regime">FLAT</span>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div class="connection-status">
+        <span class="status-dot live" id="stream-status-dot"></span>
+        <span class="status-text" id="stream-status-text">STREAM LIVE</span>
+      </div>
+
+      <div class="swarm-ctrl-group">
+        <span class="uptime-badge" id="swarm-uptime">Uptime: 0s</span>
+        <button id="btn-toggle-swarm" class="btn btn-outline" onclick="toggleSwarm()">
+          <span id="swarm-btn-icon">⏹</span> <span id="swarm-btn-text">Stop Swarm</span>
+        </button>
+        <button id="btn-reset-bus" class="btn btn-ghost" onclick="resetBlackboard()" title="Clear Blackboard & Logs">
+          🔄 Reset Bus
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="dashboard-container">
+
+    <!-- Top Section: General Verdict & Case Resolution HUD -->
+    <section class="section-verdict-hud">
+      <div class="hud-card glass-panel" id="verdict-hud-card">
+        <div class="hud-header">
+          <div class="hud-title-wrap">
+            <span class="hud-badge" id="verdict-case-badge">🟢 STABLE / MONITORING</span>
+            <h2>General's Case Verdict & Stabilization Console</h2>
+          </div>
+          <div class="health-gauge-wrap">
+            <div class="gauge-info">
+              <span class="gauge-label">Protocol Health</span>
+              <span class="gauge-value" id="hud-health-score">100.0</span>
+            </div>
+            <div class="gauge-bar-track">
+              <div class="gauge-bar-fill" id="hud-health-bar" style="width: 100%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-grid">
+          <!-- Verdict Narrative & Decision -->
+          <div class="hud-col narrative-col">
+            <div class="sub-heading">Latest Supervisor Verdict & Evidence Summary</div>
+            <p class="verdict-text" id="hud-verdict-summary">
+              General is monitoring the shared blackboard. All specialist domains (Oracle price velocity, Undertaker
+              loan health, and Vulture bot liquidations) are synchronized and reporting nominal risk levels.
+            </p>
+            <div class="forecast-pills" id="hud-forecast-pills">
+              <span class="pill">Downside: <strong id="hud-drop-pct">0.0%</strong></span>
+              <span class="pill">Target Price: <strong id="hud-expected-price">$96,000.00</strong></span>
+              <span class="pill">Verdict floor: <strong id="hud-price-floor">—</strong></span>
+              <span class="pill">Cascade Risk: <strong id="hud-will-cascade">NO</strong></span>
+            </div>
+          </div>
+
+          <!-- Operational Tips & Stabilization Plan -->
+          <div class="hud-col tips-col">
+            <div class="sub-heading">Operational Stabilization Tips & Rescue Actions</div>
+            <ul class="tips-list" id="hud-tips-list">
+              <li><span class="tip-icon">✓</span> Routine market monitoring active within standard parameter bounds.
+              </li>
+              <li><span class="tip-icon">ℹ</span> Specialist agents will wake up automatically upon significant
+                liquidation spikes or direct operator query.</li>
+            </ul>
+          </div>
+
+          <!-- Trust-Weighted Matrix -->
+          <div class="hud-col trust-col">
+            <div class="sub-heading">Domain Trust Credibility</div>
+            <div class="trust-bars">
+              <div class="trust-row">
+                <span class="agent-lbl">Oracle (Market)</span>
+                <div class="t-bar-track">
+                  <div class="t-bar-fill oracle" id="trust-oracle" style="width: 100%;"></div>
+                </div>
+                <span class="t-val" id="trust-val-oracle">1.00</span>
+              </div>
+              <div class="trust-row">
+                <span class="agent-lbl">Undertaker (Loans)</span>
+                <div class="t-bar-track">
+                  <div class="t-bar-fill undertaker" id="trust-undertaker" style="width: 100%;"></div>
+                </div>
+                <span class="t-val" id="trust-val-undertaker">1.00</span>
+              </div>
+              <div class="trust-row">
+                <span class="agent-lbl">Vulture (Bots)</span>
+                <div class="t-bar-track">
+                  <div class="t-bar-fill vulture" id="trust-vulture" style="width: 100%;"></div>
+                </div>
+                <span class="t-val" id="trust-val-vulture">1.00</span>
+              </div>
+              <div class="trust-row">
+                <span class="agent-lbl">General (Boss)</span>
+                <div class="t-bar-track">
+                  <div class="t-bar-fill general" id="trust-general" style="width: 100%;"></div>
+                </div>
+                <span class="t-val" id="trust-val-general">1.00</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Middle Section: Specialist Agent Cards -->
+    <section class="section-agents-grid">
+      <!-- Oracle Card -->
+      <div class="agent-card glass-panel oracle-theme" id="card-oracle">
+        <div class="agent-header">
+          <div class="agent-info">
+            <span class="agent-avatar">👁️</span>
+            <div>
+              <h3>Oracle</h3>
+              <span class="agent-role">Market Intelligence</span>
+            </div>
+          </div>
+          <div class="agent-pulse-wrap">
+            <span class="thinking-badge" id="thinking-oracle" style="display:none;">Thinking...</span>
+            <span class="agent-status-dot active" id="dot-oracle"></span>
+          </div>
+        </div>
+        <div class="agent-metrics">
+          <div class="m-item"><span class="m-lbl">Price</span><span class="m-val" id="m-oracle-price">$96,000.00</span>
+          </div>
+          <div class="m-item"><span class="m-lbl">Velocity</span><span class="m-val" id="m-oracle-vel">+0.00000</span>
+          </div>
+          <div class="m-item"><span class="m-lbl">Volume Ratio</span><span class="m-val" id="m-oracle-vol">1.00x</span>
+          </div>
+          <div class="m-item"><span class="m-lbl">Confidence</span><span class="m-val" id="m-oracle-conf">0.50</span>
+          </div>
+        </div>
+        <div class="agent-footer">
+          <span class="agent-sub-info" id="m-oracle-streak">Streak: 0</span>
+          <button class="btn btn-xs" onclick="filterAgentFeed('oracle')">Filter Feed</button>
+        </div>
+      </div>
+
+      <!-- Undertaker Card -->
+      <div class="agent-card glass-panel undertaker-theme" id="card-undertaker">
+        <div class="agent-header">
+          <div class="agent-info">
+            <span class="agent-avatar">⚰️</span>
+            <div>
+              <h3>Undertaker</h3>
+              <span class="agent-role">DeFi Loanbook & Liquidations</span>
+            </div>
+          </div>
+          <div class="agent-pulse-wrap">
+            <span class="thinking-badge" id="thinking-undertaker" style="display:none;">Thinking...</span>
+            <span class="agent-status-dot active" id="dot-undertaker"></span>
+          </div>
+        </div>
+        <div class="agent-metrics">
+          <div class="m-item"><span class="m-lbl">Closest Liq Wall</span><span class="m-val"
+              id="m-undertaker-wall">$0.00</span></div>
+          <div class="m-item"><span class="m-lbl">Loans At Risk</span><span class="m-val warning"
+              id="m-undertaker-risk">0</span></div>
+          <div class="m-item"><span class="m-lbl">Total Loans</span><span class="m-val" id="m-undertaker-total">0</span>
+          </div>
+          <div class="m-item"><span class="m-lbl">Est. Dump USD</span><span class="m-val"
+              id="m-undertaker-dump">$0.00</span></div>
+        </div>
+        <div class="agent-footer">
+          <span class="agent-sub-info" id="m-undertaker-status">Loanbook: Safe</span>
+          <button class="btn btn-xs" onclick="filterAgentFeed('undertaker')">Filter Feed</button>
+        </div>
+      </div>
+
+      <!-- Vulture Card -->
+      <div class="agent-card glass-panel vulture-theme" id="card-vulture">
+        <div class="agent-header">
+          <div class="agent-info">
+            <span class="agent-avatar">🦅</span>
+            <div>
+              <h3>Vulture</h3>
+              <span class="agent-role">200 Bot Swarm Simulation</span>
+            </div>
+          </div>
+          <div class="agent-pulse-wrap">
+            <span class="thinking-badge" id="thinking-vulture" style="display:none;">Thinking...</span>
+            <span class="agent-status-dot active" id="dot-vulture"></span>
+          </div>
+        </div>
+        <div class="agent-metrics">
+          <div class="m-item"><span class="m-lbl">Cascade Risk</span><span class="m-val" id="m-vulture-risk-score">0 /
+              100</span></div>
+          <div class="m-item"><span class="m-lbl">Bot Population</span><span class="m-val" id="m-vulture-pop">200</span>
+          </div>
+          <div class="m-item"><span class="m-lbl">Fastest Latency</span><span class="m-val" id="m-vulture-latency">0
+              ms</span></div>
+          <div class="m-item"><span class="m-lbl">Median Wealth</span><span class="m-val"
+              id="m-vulture-wealth">$0</span></div>
+        </div>
+        <div class="agent-footer">
+          <span class="agent-sub-info" id="m-vulture-gas">Mempool: Normal</span>
+          <button class="btn btn-xs" onclick="filterAgentFeed('vulture')">Filter Feed</button>
+        </div>
+      </div>
+
+      <!-- General Card -->
+      <div class="agent-card glass-panel general-theme" id="card-general">
+        <div class="agent-header">
+          <div class="agent-info">
+            <span class="agent-avatar">🎖️</span>
+            <div>
+              <h3>General</h3>
+              <span class="agent-role">Supervisor & Coordinator</span>
+            </div>
+          </div>
+          <div class="agent-pulse-wrap">
+            <span class="thinking-badge" id="thinking-general" style="display:none;">Thinking...</span>
+            <span class="agent-status-dot active" id="dot-general"></span>
+          </div>
+        </div>
+        <div class="agent-metrics">
+          <div class="m-item"><span class="m-lbl">Case Status</span><span class="m-val"
+              id="m-general-case-status">MONITORING</span></div>
+          <div class="m-item"><span class="m-lbl">Closed Incidents</span><span class="m-val"
+              id="m-general-closed-count">0</span></div>
+          <div class="m-item"><span class="m-lbl">Tolerance Band</span><span class="m-val">3.0%</span></div>
+          <div class="m-item"><span class="m-lbl">Dispute Status</span><span class="m-val">Consensus OK</span></div>
+        </div>
+        <div class="agent-footer">
+          <span class="agent-sub-info" id="m-general-thread">Active Thread: -</span>
+          <button class="btn btn-xs" onclick="filterAgentFeed('general')">Filter Feed</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Section: Live Blackboard Conversation & Full-Duplex Interactive Chat -->
+    <section class="section-discussion-chat glass-panel">
+      <div class="discussion-header">
+        <div class="disc-title-group">
+          <span class="disc-icon">💬</span>
+          <h3>Live Blackboard Stream & Full-Duplex Operator Chat</h3>
+          <span class="event-counter" id="event-count-badge">0 Events</span>
+        </div>
+
+        <div class="disc-controls">
+          <!-- Active Filter Pill -->
+          <div class="active-filter-tag" id="active-filter-tag" style="display:none;">
+            Filtering: <strong id="filter-name">None</strong>
+            <button class="btn-clear-filter" onclick="clearFeedFilter()">✕</button>
+          </div>
+
+          <!-- Act Filter -->
+          <select id="select-act-filter" class="custom-select" onchange="applyFilters()">
+            <option value="ALL">All Acts</option>
+            <option value="ALERT">ALERT</option>
+            <option value="CHALLENGE">CHALLENGE</option>
+            <option value="SUPPORT">SUPPORT</option>
+            <option value="QUESTION">QUESTION</option>
+            <option value="PROPOSE">PROPOSE</option>
+            <option value="INFORM">INFORM</option>
+            <option value="ACK">ACK</option>
+          </select>
+
+          <!-- Auto-scroll lock -->
+          <label class="checkbox-label">
+            <input type="checkbox" id="autoscroll-toggle" checked>
+            <span>Auto-Scroll</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Live Event Feed -->
+      <div class="discussion-feed" id="discussion-feed">
+        <div class="empty-feed-placeholder" id="empty-feed-msg">
+          <span class="pulse-icon">📡</span>
+          <p>Listening to live blackboard events from the multi-agent swarm...</p>
+        </div>
+      </div>
+
+      <!-- Quick Prompt Chips -->
+      <div class="quick-chips-bar">
+        <span class="chip-label">Quick Prompts:</span>
+        <button class="chip-btn"
+          onclick="sendQuickPrompt('@oracle predict price direction and calculate velocity')">@oracle Predict
+          Trend</button>
+        <button class="chip-btn"
+          onclick="sendQuickPrompt('@undertaker what is the closest liquidation cluster and total loans at risk?')">@undertaker
+          Check Loans</button>
+        <button class="chip-btn"
+          onclick="sendQuickPrompt('@vulture estimate immediate dump from the 200 bots and cascade risk')">@vulture Bot
+          Dump Sim</button>
+        <button class="chip-btn"
+          onclick="sendQuickPrompt('@general summarize current evidence, protocol health, and issue verdict')">@general
+          Case Verdict</button>
+        <button class="chip-btn" onclick="sendQuickPrompt('@all status report on systemic risk')">@all Full
+          Report</button>
+      </div>
+
+      <!-- Full-Duplex User Chat Input Bar -->
+      <div class="chat-input-bar">
+        <div class="target-select-wrapper">
+          <select id="chat-target-select" class="custom-select target-select">
+            <option value="@all">@all (Swarm Broadcast)</option>
+            <option value="oracle">@oracle (Market Analyst)</option>
+            <option value="undertaker">@undertaker (Loanbook & Liq)</option>
+            <option value="vulture">@vulture (200 Bot Predator)</option>
+            <option value="general">@general (Supervisor Boss)</option>
+          </select>
+        </div>
+
+        <div class="input-text-wrapper">
+          <input type="text" id="chat-input-field"
+            placeholder="Type your prompt, hypothesis, or instruction to the agents... (Press Enter)" autocomplete="off"
+            onkeydown="handleChatKeyDown(event)" />
+        </div>
+
+        <button id="btn-send-chat" class="btn btn-primary" onclick="submitUserChat()">
+          <span>Send</span>
+          <span class="send-icon">➤</span>
+        </button>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="app.js"></script>
+</body>
+
+</html>
