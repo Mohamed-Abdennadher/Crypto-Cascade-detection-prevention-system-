@@ -1,0 +1,34 @@
+[project]
+name = "swarm-fin-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.141.1",
+    "httpx>=0.28.1",
+    "langgraph>=1.2.10",
+    "numpy>=1.24",
+    "pandas>=3.0.5",
+    "psycopg2>=2.9.12",
+    "pytest>=9.1.1",
+    "python-dotenv>=1.0.0",
+    "requests>=2.31",
+    "scipy>=1.11",
+    "uvicorn>=0.52.1",
+]
+
+[tool.poe.tasks]
+mock-api = "python -m db.mock_oracle_data_api"
+oracle = "python -m app.src.agents.oracle --mode mock --interval 10"
+undertaker = "python -m app.src.agents.undertaker"
+undertaker-mock-db = { cmd = "python -m app.src.agents.undertaker", env = { DATABASE_URL = "" } }
+vulture = "python -m app.src.agents.vulture"
+vulture-mock-db = { cmd = "python -m app.src.agents.vulture", env = { DATABASE_URL = "" } }
+main = "python main.py"
+dev = "python main.py --interval 30"
+swarm = "python -m app.src.agents.swarm --oracle-mode mock --oracle-interval 60"
+
+
+
+

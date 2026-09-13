@@ -1,0 +1,29 @@
+services:
+  db:
+    image: timescale/timescaledb:2.26.1-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-cascade}
+      POSTGRES_USER: ${POSTGRES_USER:-cascade}
+    ports:
+      - "5433:5432"
+    # Default 64MB /dev/shm is a known source of "could not resize shared
+    # memory segment" errors under Postgres sorts/hash joins/parallel
+    # queries. Cheap to set now, before the hypertables grow.
+    shm_size: 256mb
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      # NOTE: docker-entrypoint-initdb.d scripts only run on first init,
+      # when the data directory is empty. Editing this file after the
+      # volume already exists does nothing on its own — you need
+      # `docker compose down -v` first to force re-initialization.
+      - ./cascade_schema.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cascade} -d ${POSTGRES_DB:-cascade}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  timescale_data:

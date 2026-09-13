@@ -1,3 +1,8 @@
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent.parent.parent.parent))
+
 from app.src.agents.tool_runtime import (
     coerce_act,
     coerce_dump_volume_usd,
@@ -70,3 +75,31 @@ def test_verdict_floor_break_is_only_downside():
 def test_coerce_urgency_falls_back():
     assert coerce_urgency("critical") == Urgency.CRITICAL
     assert coerce_urgency("urgent") == Urgency.NORMAL
+
+
+def test_parse_operator_targets_and_addressing():
+    from app.src.agents.tool_runtime import parse_operator_targets, message_addresses_agent
+
+    # Single tag
+    assert parse_operator_targets("@oracle what is the velocity?") == ("oracle",)
+    assert parse_operator_targets(message="", target="oracle") == ("oracle",)
+    assert parse_operator_targets(message="", target="@undertaker") == ("undertaker",)
+
+    # Multi-tag
+    assert parse_operator_targets("@oracle @undertaker verify loans against price") == ("oracle", "undertaker")
+    
+    # Broadcast / all
+    all_targets = parse_operator_targets("@all status check")
+    assert set(all_targets) == {"oracle", "undertaker", "vulture", "general"}
+    assert parse_operator_targets(message="status check", target="@all") == all_targets
+
+    # Untagged
+    assert parse_operator_targets("What is the current status?", target=None) is None
+
+    # Message addressing
+    assert message_addresses_agent("@oracle check this", "oracle") is True
+    assert message_addresses_agent("Oracle, what is the trend?", "oracle") is True
+    assert message_addresses_agent("Boss, what is our verdict?", "general", aliases=("boss", "supervisor")) is True
+    assert message_addresses_agent("General: give status", "general") is True
+    assert message_addresses_agent("no tag here", "oracle") is False
+

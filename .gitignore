@@ -1,0 +1,69 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.pyright/
+.ruff_cache/
+
+# Coverage and test reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+pytest-report.html
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Packaging and build output
+build/
+dist/
+wheels/
+*.egg-info/
+pip-wheel-metadata/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.local
+*.secret
+
+# Runtime output and local application state
+logs/*
+!logs/.gitkeep
+*.log
+*.pid
+*.sqlite
+*.sqlite3
+*.db
+
+# Notebook checkpoints and generated exports
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# Database and container-local state
+db/data/
+db/pgdata/
+postgres-data/
+
+# Editors and operating-system files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+
+new_CASCADE_Overleaf_Project/

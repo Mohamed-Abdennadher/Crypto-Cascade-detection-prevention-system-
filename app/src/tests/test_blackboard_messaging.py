@@ -40,6 +40,8 @@ def test_llm_engine_uses_nvidia_request_shape(monkeypatch):
             captured["timeout"] = timeout
 
             class DummyResponse:
+                status_code = 200
+
                 def raise_for_status(self):
                     return None
 
@@ -49,11 +51,11 @@ def test_llm_engine_uses_nvidia_request_shape(monkeypatch):
             return DummyResponse()
 
     import app.src.agents.llm_engine as llm_module
-    monkeypatch.setattr(llm_module.httpx, "AsyncClient", lambda: DummyClient())
+    monkeypatch.setattr(llm_module.httpx, "AsyncClient", lambda *args, **kwargs: DummyClient())
 
     engine = LLMEngine(
         system_prompt="You are a test agent",
-        model="nvidia/nemotron-3.5-lightning-30b-a3b",
+        model="nvidia/nemotron-3-nano-30b-a3b",
         api_key="nvidia-test-key",
         base_url="https://integrate.api.nvidia.com/v1",
     )
@@ -64,9 +66,9 @@ def test_llm_engine_uses_nvidia_request_shape(monkeypatch):
     assert captured["headers"]["Authorization"] == "Bearer nvidia-test-key"
     assert captured["json"]["temperature"] == 0.3
     assert captured["json"]["top_p"] == 0.95
-    assert captured["json"]["max_tokens"] == 1536
+    assert captured["json"]["max_tokens"] == llm_module.LLM_MAX_TOKENS
     assert captured["json"]["stream"] is False
-    assert captured["timeout"] == 30.0
+    assert captured["timeout"] == llm_module.LLM_TIMEOUT
 
 
 def test_immutable_event_schema():
@@ -495,6 +497,7 @@ def test_undertaker_reference_price_is_identified_as_non_live_market_data():
 
 
 def test_specialists_only_accept_oracle_market_truth():
+    import constants
     from app.src.agents.undertaker import UndertakerAgent
     from app.src.agents.vulture import VultureAgent
 
@@ -514,8 +517,8 @@ def test_specialists_only_accept_oracle_market_truth():
     )
     undertaker.sync_state_from_event(general_event)
     vulture.sync_state_from_event(general_event)
-    assert undertaker.current_price == 96000.0
-    assert vulture.current_price == 96000.0
+    assert undertaker.current_price == float(constants.DEFAULT_PRICE_FALLBACK)
+    assert vulture.current_price == float(constants.DEFAULT_PRICE_FALLBACK)
 
     oracle_event = Event(
         id="evt_oracle_price",
@@ -691,6 +694,468 @@ def test_oracle_does_not_publish_the_same_tick_alert_twice():
 
     assert oracle._should_emit_market_signal() is False
     assert oracle._should_emit_market_signal() is False
+
+
+def test_can_close_case_safety_gate():
+    from app.src.agents.general import GeneralAgent
+
+    general = GeneralAgent(llm_enabled=False)
+    general.current_classification = "panic"
+
+    # Crisis classification cannot close
+    assert general.can_close_case({"will_cascade": False, "health_score": 85.0}) is False
+
+    # Cascade imminent cannot close
+    general.current_classification = "normal_volatility"
+    assert general.can_close_case({"will_cascade": True, "health_score": 85.0}) is False
+
+    # Critical health score cannot close
+    assert general.can_close_case({"will_cascade": False, "health_score": 25.0}) is False
+    assert general.can_close_case({"will_cascade": False, "health_status": "critical"}) is False
+
+    # Stabilized conditions can close
+    assert general.can_close_case({"will_cascade": False, "health_score": 75.0, "health_status": "stable"}) is True
+
+
+def test_sanitize_message_body_strips_cot():
+    from app.src.agents.base_agent import sanitize_message_body
+
+    leaked = (
+        "Here's a thinking process:\n"
+        "1. Analyze User Input: The user wants to know whale positions.\n"
+        "Do not reply NO.\n"
+        "Whale report: 7 loans with collateral >$1M."
+    )
+    cleaned = sanitize_message_body(leaked)
+    assert "Here's a thinking process" not in cleaned
+    assert "Do not reply NO" not in cleaned
+    assert "Whale report" in cleaned
+
+
+def test_no_fabricated_attribution():
+    from app.src.agents.general import GeneralAgent
+    from app.src.blackboard import bus
+    from app.src.events import Event, Act, Urgency
+
+    bus.log.clear()
+    thread_id = "case:BTC-ATTRIB-TEST"
+
+    # Specialist publishes real metrics
+    ut_evt = Event(
+        id="evt_ut_real",
+        thread_id=thread_id,
+        seq=1,
+        tick=1,
+        sender="undertaker",
+        act=Act.INFORM,
+        topic="liquidation_risk",
+        urgency=Urgency.HIGH,
+        message="23 loans at risk, estimated dump $489,975.",
+        metrics={"loans_at_risk": 23, "total_loans": 23, "estimated_liquidation_dump_usd": 489975.0},
+    )
+    bus.log.append(ut_evt)
+
+    vul_evt = Event(
+        id="evt_vul_real",
+        thread_id=thread_id,
+        seq=2,
+        tick=1,
+        sender="vulture",
+        act=Act.INFORM,
+        topic="bot_simulation",
+        urgency=Urgency.HIGH,
+        message="Bot simulation: 200 bots active, score 40/100.",
+        metrics={"cascade_risk_score": 40.0, "bot_population_size": 200},
+    )
+    bus.log.append(vul_evt)
+
+    general = GeneralAgent(llm_enabled=False)
+    general.current_price = 92000.0
+    sim = {"dump_volume_usd": 489975.0, "absorption_usd": 2000000.0, "at_risk_count": 23, "total_loans": 23}
+    health = {"health_score": 75.0, "status": "stable"}
+
+    verdict_md, tips = general._build_verdict_content(
+        will_cascade=False, health=health, sim=sim, topic="cascade_forecast", thread_id=thread_id
+    )
+
+    # Assert Undertaker's numbers are accurately reflected without denominator conflation (23/23, not 23/200)
+    assert "`23/23` loans at risk" in verdict_md
+    # Assert Vulture's bot population is clearly labeled
+    assert "`200` bots active" in verdict_md
+    assert "Cascade Score `40/100`" in verdict_md
+
+
+def test_vulture_simulation_determinism_across_gas():
+    from app.src.tools.processing.vulture_tools import VultureCalculator
+
+    calc = VultureCalculator()
+    # 2 calls with slight gas variations (within 5 gwei bucket) and same shock
+    res1 = calc.simulate_liquidation_dump(
+        current_price=70000.0, dump_volume_usd=5000000.0, liquidation_count=10, gas_price_gwei=21.0
+    )
+    res2 = calc.simulate_liquidation_dump(
+        current_price=70000.0, dump_volume_usd=5000000.0, liquidation_count=10, gas_price_gwei=23.0
+    )
+
+    assert res1["immediate_ratio"] == res2["immediate_ratio"]
+    assert res1["immediate_dump_usd"] == res2["immediate_dump_usd"]
+    assert res1["cascade_risk_score"] == res2["cascade_risk_score"]
+
+
+def test_wallet_danger_and_importance_categorization():
+    from app.src.tools.processing.undertaker_tools import UndertakerCalculator
+
+    calc = UndertakerCalculator()
+    result = calc.categorize_wallets_by_danger_and_importance(current_price=68000.0, asset="BTC-USDT")
+
+    assert "whales" in result
+    assert "danger_breakdown" in result
+    assert "herd_clusters" in result
+    assert result["total_accounts"] > 0
+    assert "critical_count" in result["danger_breakdown"]
+
+
+def test_simulate_loan_rescue_averts_dump():
+    from app.src.tools.processing.undertaker_tools import UndertakerCalculator
+
+    calc = UndertakerCalculator()
+    # Simulate rescuing all underwater positions with a large top-up
+    result = calc.simulate_loan_rescue(
+        current_price=68000.0, asset="BTC-USDT", topup_usd=10_000_000.0
+    )
+
+    assert result["baseline_liquidation_dump_usd"] >= 0
+    assert result["averted_dump_usd"] >= 0
+    assert result["post_rescue_liquidation_dump_usd"] <= result["baseline_liquidation_dump_usd"]
+
+
+def test_anti_loop_debate_convergence():
+    import asyncio
+    from app.src.agents.general import GeneralAgent
+    from app.src.blackboard import bus
+    from app.src.events import Event, Act, Urgency
+
+    bus.log.clear()
+    thread_id = "case:BTC-CONVERGE"
+
+    general = GeneralAgent(llm_enabled=False)
+    general.current_price = 90000.0
+
+    # Specialist emits proposal
+    prop_evt = Event(
+        id="evt_prop_1",
+        thread_id=thread_id,
+        seq=1,
+        tick=1,
+        sender="undertaker",
+        act=Act.PROPOSE,
+        topic="loan_rescue_proposal",
+        urgency=Urgency.HIGH,
+        message="Proposed $400k top-up to Whale #1.",
+        metrics={"averted_dump_usd": 2000000.0, "total_loans": 23, "loans_at_risk": 5},
+    )
+    general.on_publish(prop_evt)
+
+    # General processes and converges without infinite loop
+    asyncio.run(general.process_pending_events(bus, None))
+    verdicts = [e for e in bus.log if e.sender == "general" and e.topic in {"cascade_forecast", "close_case"}]
+    assert len(verdicts) >= 1
+
+
+def test_oracle_cascade_forecast_floor_watchdog():
+    from app.src.agents.oracle import OracleAgent
+    from app.src.events import Event, Act, Urgency
+
+    oracle = OracleAgent(llm_enabled=False)
+    oracle.kucoin_price = 92000.0
+
+    # General publishes cascade_forecast with $77,942 floor
+    forecast_evt = Event(
+        id="evt_gen_forecast",
+        thread_id="case:BTC-FLOOR",
+        seq=1,
+        tick=1,
+        sender="general",
+        act=Act.INFORM,
+        topic="cascade_forecast",
+        urgency=Urgency.CRITICAL,
+        message="Supervisory forecast floor $77,942.",
+        metrics={"expected_price_after_drop": 77942.09, "price": 92000.0},
+    )
+    oracle.on_publish(forecast_evt)
+
+    # Assert Oracle armed the floor watchdog
+    assert oracle._case_resolution is not None
+    assert oracle._case_resolution["price_low_bound"] == 77942.09
+
+    # Price drops to $68,847 (past the $77,942 floor by >3%)
+    oracle.kucoin_price = 68847.0
+    assert oracle._publish_verdict_floor_breach() is True
+    assert oracle._case_resolution is None
+
+
+def test_peer_direct_tagging_stimulates_and_wakes_agent():
+    from app.src.agents.oracle import OracleAgent
+    from app.src.agents.vulture import VultureAgent
+    from app.src.events import Event, Act, Urgency, Interaction
+
+    oracle = OracleAgent(llm_enabled=False)
+    vulture = VultureAgent(llm_enabled=False)
+
+    # General queries @oracle directly
+    query_evt = Event(
+        id="evt_query_ora",
+        thread_id="case:BTC-TAG",
+        seq=1,
+        tick=1,
+        sender="general",
+        act=Act.QUESTION,
+        topic="specialist_query",
+        urgency=Urgency.HIGH,
+        message="@oracle please report price velocity and confidence interval.",
+        interact=Interaction(to=("oracle",)),
+    )
+    assert oracle.is_relevant(query_evt) is True
+    oracle.on_publish(query_evt)
+    assert "case:BTC-TAG" in oracle._pending
+
+    # General queries @vulture directly
+    vul_query = Event(
+        id="evt_query_vul",
+        thread_id="case:BTC-TAG-VUL",
+        seq=2,
+        tick=2,
+        sender="general",
+        act=Act.QUESTION,
+        topic="specialist_query",
+        urgency=Urgency.HIGH,
+        message="@vulture report execution latency distribution.",
+        interact=Interaction(to=("vulture",)),
+    )
+    assert vulture.is_relevant(query_evt) is False  # Not for vulture
+    assert vulture.is_relevant(vul_query) is True
+    vulture.on_publish(vul_query)
+    assert "case:BTC-TAG-VUL" in vulture._pending
+
+
+def test_format_thread_optimizes_tokens_and_directs_peer_query():
+    from app.src.agents.vulture import VultureAgent
+    from app.src.blackboard import bus
+    from app.src.events import Event, Act, Urgency, Interaction
+
+    bus.log.clear()
+    vulture = VultureAgent(llm_enabled=False)
+
+    e1 = bus.publish(
+        act=Act.ALERT,
+        topic="liquidation_risk",
+        sender="undertaker",
+        tick=1,
+        message="Total collateral $20M, dump $5M across 10 loans.",
+        metrics={"dump_volume_usd": 5000000.0, "price": 92000.0},
+        thread_id="case:BTC-PROMPT-OPT",
+    )
+    # Use the actual normalized thread_id stored on the event
+    thread_id = e1.thread_id
+    bus.publish(
+        act=Act.QUESTION,
+        topic="specialist_query",
+        sender="general",
+        tick=2,
+        message="@vulture Report DEX absorption depth and bot distribution.",
+        interact=Interaction(to=("vulture",), replies_to=e1.id),
+        thread_id=thread_id,
+    )
+
+    formatted = vulture.format_thread_for_llm(thread_id, bus, max_events=3)
+    assert len(formatted) == 1
+    prompt_text = formatted[0]["content"]
+
+    # Assert peer query prompt is injected directing Vulture to respond to General
+    assert "Direct query from @general" in prompt_text
+    assert "publish_to_blackboard" in prompt_text
+    assert "to=['general']" in prompt_text
+    # Assert context is compact (short concise lines, not huge json dumps)
+    assert len(prompt_text) < 1200
+
+
+def test_case_closed_and_reopen_lifecycle():
+    from app.src.agents.undertaker import UndertakerAgent
+    from app.src.agents.vulture import VultureAgent
+    from app.src.agents.general import GeneralAgent
+    from app.src.blackboard import bus
+    from app.src.events import Event, Act, Urgency, Interaction
+
+    bus.log.clear()
+    undertaker = UndertakerAgent(llm_enabled=False)
+    vulture = VultureAgent(llm_enabled=False)
+    general = GeneralAgent(llm_enabled=False)
+
+    # Initial state: case starts in closed/idle state
+    assert undertaker.case_closed is True
+    assert vulture.case_closed is True
+    assert general.case_closed is True
+
+    # Routine scans/events are NOT relevant while case is closed
+    pre_routine_evt = Event(
+        id="pre_routine_1",
+        thread_id="case:SOL",
+        seq=1,
+        tick=1,
+        sender="oracle",
+        act=Act.INFORM,
+        topic="status_update",
+        urgency=Urgency.NORMAL,
+        message="SOL price $245.00, velocity 0.000",
+        metrics={"price": 245.00, "classification": "flat"},
+    )
+    assert undertaker.is_relevant(pre_routine_evt) is False
+    assert vulture.is_relevant(pre_routine_evt) is False
+
+    # Oracle detects cascade risk or crisis and OPENS the case
+    case_open_evt = Event(
+        id="open_1",
+        thread_id="case:SOL",
+        seq=2,
+        tick=5,
+        sender="oracle",
+        act=Act.ALERT,
+        topic="case_open",
+        urgency=Urgency.CRITICAL,
+        message="🚨 CASCADE DETECTED: Price $242.00, Risk Score 0.85. Opening case.",
+        metrics={"price": 242.00, "classification": "cascade", "cascade_risk_score": 0.85, "case_open": True},
+    )
+    assert undertaker.is_relevant(case_open_evt) is True
+    assert vulture.is_relevant(case_open_evt) is True
+    assert general.is_relevant(case_open_evt) is True
+
+    undertaker.on_publish(case_open_evt)
+    vulture.on_publish(case_open_evt)
+    general.on_publish(case_open_evt)
+
+    # All agents now have case_closed == False (case is open for debate)
+    assert undertaker.case_closed is False
+    assert vulture.case_closed is False
+    assert general.case_closed is False
+
+    # General issues supervisory verdict and CLOSES the case with price floor
+    close_evt = Event(
+        id="close_1",
+        thread_id="case:SOL",
+        seq=3,
+        tick=10,
+        sender="general",
+        act=Act.INFORM,
+        topic="close_case",
+        urgency=Urgency.HIGH,
+        message="Supervisory verdict: viable down to $240.00.",
+        metrics={"price_low_bound": 240.0, "reopen_trigger_price": 232.80, "case_closed": True},
+    )
+    undertaker.on_publish(close_evt)
+    vulture.on_publish(close_evt)
+    general.on_publish(close_evt)
+
+    # Assert all agents synchronized case_closed state
+    assert undertaker.case_closed is True
+    assert vulture.case_closed is True
+    assert general.case_closed is True
+
+    # Routine market update while case is closed -> NOT relevant to specialists
+    routine_evt = Event(
+        id="routine_1",
+        thread_id="case:SOL-CLOSED-TEST",
+        seq=2,
+        tick=11,
+        sender="oracle",
+        act=Act.INFORM,
+        topic="status_update",
+        urgency=Urgency.NORMAL,
+        message="SOL price $242.00, velocity -0.001",
+        metrics={"price": 242.00, "classification": "flat"},
+    )
+    assert undertaker.is_relevant(routine_evt) is False
+    assert vulture.is_relevant(routine_evt) is False
+
+    # Direct user query while case is closed -> ALWAYS relevant
+    user_evt = Event(
+        id="user_1",
+        thread_id="case:SOL-CLOSED-TEST",
+        seq=3,
+        tick=12,
+        sender="user",
+        act=Act.QUESTION,
+        topic="user_query",
+        urgency=Urgency.NORMAL,
+        message="@undertaker what is the current health factor distribution?",
+        interact=Interaction(to=("undertaker",)),
+    )
+    assert undertaker.is_relevant(user_evt) is True
+
+    # Oracle detects floor breach and publishes case_reopen
+    reopen_evt = Event(
+        id="reopen_1",
+        thread_id="case:SOL-CLOSED-TEST",
+        seq=4,
+        tick=15,
+        sender="oracle",
+        act=Act.ALERT,
+        topic="case_reopen",
+        urgency=Urgency.CRITICAL,
+        message="Price $231.50 broke the closed-verdict floor $240.00. Reopening the debate.",
+        metrics={"price": 231.50, "reopen_trigger_price": 232.80},
+    )
+    assert undertaker.is_relevant(reopen_evt) is True
+    assert vulture.is_relevant(reopen_evt) is True
+
+    # After on_publish of reopen event, case is open again
+    undertaker.on_publish(reopen_evt)
+    vulture.on_publish(reopen_evt)
+    assert undertaker.case_closed is False
+    assert vulture.case_closed is False
+
+
+def test_agent_abstention_no_fallback():
+    from app.src.agents.vulture import VultureAgent
+    from app.src.agents.undertaker import UndertakerAgent
+    from app.src.events import Event, Act, Urgency
+
+    vulture = VultureAgent(llm_enabled=False)
+    undertaker = UndertakerAgent(llm_enabled=False)
+
+    evt = Event(
+        id="peer_evt_1",
+        thread_id="case:SOL-ABSTAIN",
+        seq=1,
+        tick=1,
+        sender="oracle",
+        act=Act.INFORM,
+        topic="price_update",
+        urgency=Urgency.HIGH,
+        message="Price update",
+        metrics={"price": 189.75},
+    )
+
+    # When Vulture LLM outputs "NO"
+    outcome_v = {
+        "status": "ok",
+        "published": False,
+        "last_content": "NO",
+        "tool_calls": 0,
+    }
+    vulture.after_llm_loop(evt, outcome_v)
+    assert outcome_v.get("suppressed") is True
+    assert outcome_v.get("published") is False
+
+    # When Undertaker LLM outputs "NO" or empty string
+    outcome_u = {
+        "status": "ok",
+        "published": False,
+        "last_content": "",
+        "tool_calls": 2,
+    }
+    undertaker.after_llm_loop(evt, outcome_u)
+    assert outcome_u.get("suppressed") is True
+    assert outcome_u.get("published") is False
 
 
 if __name__ == "__main__":

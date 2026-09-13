@@ -93,10 +93,10 @@ class UserMessageIn(BaseModel):
 
 class SwarmConfigIn(BaseModel):
     oracle_mode: str = Field("mock", description="'mock' or 'live'")
-    oracle_interval: int = Field(5, description="Oracle tick interval in seconds")
-    undertaker_interval: int = Field(10, description="Undertaker tick interval in seconds")
-    vulture_interval: int = Field(10, description="Vulture tick interval in seconds")
-    general_interval: int = Field(10, description="General tick interval in seconds")
+    oracle_interval: int = Field(3, description="Oracle tick interval in seconds")
+    undertaker_interval: int = Field(5, description="Undertaker tick interval in seconds")
+    vulture_interval: int = Field(5, description="Vulture tick interval in seconds")
+    general_interval: int = Field(5, description="General tick interval in seconds")
     oracle_llm: bool = Field(True, description="Enable LLM for Oracle")
     undertaker_llm: bool = Field(True, description="Enable LLM for Undertaker")
     vulture_llm: bool = Field(True, description="Enable LLM for Vulture")
@@ -112,6 +112,7 @@ class SwarmStatusOut(BaseModel):
     current_classification: str
     case_status: str
     latest_verdict: Optional[VerdictOut] = None
+    trust_scores: Dict[str, float] = Field(default_factory=dict)
 
 
 class GenericResponse(BaseModel):

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.api.models import (
@@ -30,6 +31,7 @@ from app.src.agents.general import GeneralAgent
 from app.src.agents.oracle import OracleAgent
 from app.src.agents.undertaker import UndertakerAgent
 from app.src.agents.vulture import VultureAgent
+from app.src.agents.tool_runtime import parse_operator_targets
 from app.src.blackboard import bus
 from app.src.events import Act, Event, Interaction, Urgency
 import constants
@@ -212,26 +214,39 @@ class StreamManager:
                 pass
 
     def _process_verdict_signal(self, event: Event, serialized: Dict[str, Any]) -> Optional[VerdictOut]:
-        """Detects and constructs structured VerdictOut objects from supervisory events."""
+        """Detects and constructs structured VerdictOut objects strictly from supervisory verdicts."""
         is_verdict_topic = event.topic in {
+            "verdict",
+            "final_verdict",
             "close_case",
             "final_summary",
             "cascade_forecast",
             "health_score",
             "rescue_plan",
         }
-        is_supervisory = event.sender in {"general", "system"} or is_verdict_topic
+        is_conversational = event.topic in {
+            "question",
+            "challenge",
+            "user_query",
+            "user_response",
+            "operator_plan",
+            "ack",
+        }
+        # Only true supervisory verdicts from General/System update the verdict HUD
+        is_supervisory = (event.sender in {"general", "system"} and is_verdict_topic) and not is_conversational
 
         if not is_supervisory:
             return None
 
-        status = "OPEN CRISIS"
-        if event.topic == "close_case" or (event.metrics and event.metrics.get("status") == "case_closed"):
-            status = "CASE RESOLVED & CLOSED"
-        elif event.topic in {"health_score", "cascade_forecast"} and event.urgency == Urgency.LOW:
-            status = "STABLE / MONITORING"
+        status = "CASE OPEN"
+        if event.topic in {"close_case", "final_summary"} or (event.metrics and (event.metrics.get("status") == "case_closed" or event.metrics.get("case_closed"))):
+            status = "CASE CLOSED"
+        elif (event.metrics and event.metrics.get("will_cascade") is False and (event.metrics.get("health_score", 100) or 100) >= 65):
+            status = "CASE CLOSED"
+        elif event.topic in {"health_score", "cascade_forecast", "verdict"} and event.urgency == Urgency.LOW:
+            status = "CASE CLOSED"
 
-        # Generate operational tips based on event content and metrics
+        # Generate or extract operational tips
         tips = self._extract_operational_tips(event)
 
         metrics = event.metrics or {}
@@ -242,16 +257,16 @@ class StreamManager:
             status=status,
             summary=str(event.message or ""),
             tips=tips,
-            health_score=float(metrics.get("health_score")) if "health_score" in metrics else None,
-            health_status=str(metrics.get("status")) if "health_score" in metrics else None,
-            expected_price_drop_pct=float(metrics.get("expected_price_drop_pct")) if "expected_price_drop_pct" in metrics else None,
-            expected_price_after_drop=float(metrics.get("expected_price_after_drop")) if "expected_price_after_drop" in metrics else None,
-            will_cascade=bool(metrics.get("will_cascade")) if "will_cascade" in metrics else None,
+            health_score=float(metrics["health_score"]) if metrics.get("health_score") is not None else None,
+            health_status=str(metrics.get("status") or metrics.get("health_status")) if (metrics.get("health_score") is not None or metrics.get("status") is not None) else None,
+            expected_price_drop_pct=float(metrics["expected_price_drop_pct"]) if metrics.get("expected_price_drop_pct") is not None else None,
+            expected_price_after_drop=float(metrics["expected_price_after_drop"]) if metrics.get("expected_price_after_drop") is not None else None,
+            will_cascade=bool(metrics["will_cascade"]) if metrics.get("will_cascade") is not None else None,
             rescue_plan=metrics.get("rescue_plan") if isinstance(metrics.get("rescue_plan"), dict) else None,
             trust_scores=dict(metrics.get("trust_scores")) if isinstance(metrics.get("trust_scores"), dict) else {},
-            resolved_price=float(metrics.get("price")) if "price" in metrics else None,
-            price_low_bound=float(metrics.get("price_low_bound")) if "price_low_bound" in metrics else None,
-            reopen_trigger_price=float(metrics.get("reopen_trigger_price")) if "reopen_trigger_price" in metrics else None,
+            resolved_price=float(metrics["price"]) if metrics.get("price") is not None else None,
+            price_low_bound=float(metrics["price_low_bound"]) if metrics.get("price_low_bound") is not None else None,
+            reopen_trigger_price=float(metrics["reopen_trigger_price"]) if metrics.get("reopen_trigger_price") is not None else None,
             tick=int(event.tick),
             seq=int(event.seq),
             timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -266,9 +281,12 @@ class StreamManager:
     @staticmethod
     def _extract_operational_tips(event: Event) -> List[str]:
         """Derives actionable tips and operator recommendations based on the event."""
+        metrics = event.metrics or {}
+        if isinstance(metrics.get("tips"), list) and metrics["tips"]:
+            return [str(t) for t in metrics["tips"]]
+
         tips: List[str] = []
         msg_lower = (event.message or "").lower()
-        metrics = event.metrics or {}
 
         if event.topic == "close_case":
             low = metrics.get("price_low_bound")
@@ -349,24 +367,14 @@ class StreamManager:
     # -----------------------------------------------------------------------
 
     @staticmethod
-    def route_operator_target(message: str, target: Optional[str] = None) -> str:
-        """Pick the specialist that should plan, then act, on this operator prompt."""
-        explicit = (target or "").replace("@", "").strip().lower()
-        if explicit in {"oracle", "undertaker", "vulture", "general"}:
-            return explicit
-        text = (message or "").lower()
-        if any(tok in text for tok in ("@oracle", "price", "regime", "velocity", "kucoin", "oracle")):
-            return "oracle"
-        if any(tok in text for tok in ("@undertaker", "loan", "liquidation", "health factor", "hf", "whale", "wall")):
-            return "undertaker"
-        if any(tok in text for tok in ("@vulture", "dump", "bot", "gas", "cascade", "vulture")):
-            return "vulture"
-        return "general"
+    def route_operator_target(message: str, target: Optional[str] = None) -> Optional[Tuple[str, ...]]:
+        """Resolve @mentions and dropdown target. None means keyword-routed broadcast."""
+        return parse_operator_targets(message, target)
 
     def inject_user_message(self, user_msg: UserMessageIn) -> Event:
-        """Publish an operator question to one agent: it plans first, then executes."""
-        primary = self.route_operator_target(user_msg.message, user_msg.target)
-        target_tuple = (primary,)
+        """Publish an operator prompt. Tagged agents wake immediately; untagged prompts match domain keywords."""
+        targets = self.route_operator_target(user_msg.message, user_msg.target)
+        target_tuple = targets
 
         urgency_enum = Urgency.HIGH
         if user_msg.urgency:
@@ -384,12 +392,16 @@ class StreamManager:
             urgency=urgency_enum,
             interact=Interaction(to=target_tuple),
             thread_id=user_msg.thread_id,
-            metrics={"user_prompt": True, "target": primary, "plan_then_act": True},
+            metrics={
+                "user_prompt": True,
+                "target": list(target_tuple) if target_tuple else "@keyword",
+                "plan_then_act": True,
+            },
         )
 
         logger.info(
             f"👤 User prompt injected to Blackboard (event_id={event.id[:8]}, "
-            f"target={target_tuple or '@all'}, thread={event.thread_id[:8]})"
+            f"target={target_tuple or '@keyword'}, thread={event.thread_id[:8]})"
         )
         return event
 
@@ -403,7 +415,20 @@ class StreamManager:
             logger.warning("Swarm is already running.")
             return False
 
-        cfg = config or SwarmConfigIn()
+        if config is not None:
+            cfg = config
+        else:
+            cfg = SwarmConfigIn(
+                oracle_mode=os.getenv("ORACLE_MODE", "mock"),
+                oracle_interval=int(os.getenv("ORACLE_INTERVAL", "10")),
+                undertaker_interval=int(os.getenv("UNDERTAKER_INTERVAL", "15")),
+                vulture_interval=int(os.getenv("VULTURE_INTERVAL", "15")),
+                general_interval=int(os.getenv("GENERAL_INTERVAL", "15")),
+                oracle_llm=os.getenv("ORACLE_LLM", "true").lower() in ("true", "1", "yes"),
+                undertaker_llm=os.getenv("UNDERTAKER_LLM", "true").lower() in ("true", "1", "yes"),
+                vulture_llm=os.getenv("VULTURE_LLM", "true").lower() in ("true", "1", "yes"),
+                general_llm=os.getenv("GENERAL_LLM", "true").lower() in ("true", "1", "yes"),
+            )
         self.last_config = cfg
 
         def _clean_env(value):
@@ -506,6 +531,12 @@ class StreamManager:
         if self._latest_verdict:
             case_status = self._latest_verdict.status
 
+        trust_scores = {"oracle": 1.0, "undertaker": 1.0, "vulture": 1.0, "general": 1.0}
+        if "general" in self.agents and hasattr(self.agents["general"], "trust_scores"):
+            trust_scores = {k: round(float(v), 3) for k, v in self.agents["general"].trust_scores.items()}
+        elif self._latest_verdict and self._latest_verdict.trust_scores:
+            trust_scores = dict(self._latest_verdict.trust_scores)
+
         return SwarmStatusOut(
             is_running=self.is_running,
             uptime_seconds=round(uptime, 1),
@@ -515,6 +546,7 @@ class StreamManager:
             current_classification=str(latest_class),
             case_status=case_status,
             latest_verdict=self._latest_verdict,
+            trust_scores=trust_scores,
         )
 
     def get_thread_summaries(self) -> List[ThreadSummaryOut]:

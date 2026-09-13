@@ -9,13 +9,14 @@ Pushes events synchronously to all registered agent subscribers.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Callable, List, Dict, Optional, Tuple
+from typing import Any, Callable, List, Dict, Optional, Tuple, Union
 
-from app.src.agents.tool_runtime import resolve_publish_thread_id
+from app.src.agents.tool_runtime import coerce_act, coerce_urgency, resolve_publish_thread_id
 from app.src.events import Act, Event, Interaction, Urgency
 
 _logger = logging.getLogger("blackboard")
@@ -63,11 +64,12 @@ class Blackboard:
 
     @staticmethod
     def _extract_price_from_message(message: str) -> Optional[float]:
-        """Best-effort extraction of a US-dollar price from prose for provenance checks."""
+        """Best-effort extraction of an asset unit price from prose for provenance checks."""
         if not message:
             return None
         import re
-        matches = re.findall(r"\$\s*([0-9][0-9,]*(?:\.\d+)?)", message)
+        # Look specifically for asset price mentions, e.g. "price $251.76", "price=$251.76", "@ $251.76"
+        matches = re.findall(r"(?:price|at|@)\s*[:=]?\s*\$\s*([0-9][0-9,]*(?:\.\d+)?)", message, re.IGNORECASE)
         if not matches:
             return None
         digits = matches[-1].replace(",", "")
@@ -78,12 +80,12 @@ class Blackboard:
 
     def publish(
         self,
-        act: Act,
+        act: Union[Act, str],
         topic: str,
         message: str,
         sender: str,
         tick: int,
-        urgency: Urgency = Urgency.NORMAL,
+        urgency: Union[Urgency, str] = Urgency.NORMAL,
         interact: Optional[Interaction] = None,
         metrics: Optional[Dict[str, Any]] = None,
         thread_id: Optional[str] = None,
@@ -97,13 +99,16 @@ class Blackboard:
         if interact is None:
             interact = Interaction()
 
+        act_enum = coerce_act(act, topic, replies_to=interact.replies_to)
+        urgency_enum = coerce_urgency(urgency)
+
         # Duplicate alert suppression at the bus level: identical same-tick events should not create a new crisis thread.
         dedupe_key = (
             sender,
-            act.value,
+            act_enum.value,
             topic,
             tick,
-            urgency.value,
+            urgency_enum.value,
             (message or "").strip(),
             tuple(sorted((metrics or {}).items())) if metrics else None,
         )
@@ -118,6 +123,16 @@ class Blackboard:
                     tick,
                 )
                 return existing_event
+
+        # ---- Case lifecycle enforcement ----
+        # Only the General (supervisor) can close a case.  Oracle and General
+        # can *open* cases (via ALERT/PROPOSE), but verdict topics are reserved.
+        _VERDICT_TOPICS = {"close_case", "final_summary"}
+        if topic in _VERDICT_TOPICS and sender not in ("general", "system"):
+            raise ValueError(
+                f"Case lifecycle violation: sender '{sender}' cannot publish "
+                f"topic '{topic}'. Only the General agent may close a case."
+            )
 
         # Allow asynchronous agents to publish late-arriving-but-valid ticks without dropping the event.
         # The shared seq counter remains the authoritative ordering signal; tick is metadata for diagnostics.
@@ -152,10 +167,10 @@ class Blackboard:
         resolved_entity_id = entity_id or thread_id or (metrics or {}).get("entity_id") or thread_id
         final_thread_id: str
 
-        if act == Act.INFORM:
+        if act_enum == Act.INFORM:
             # Routine broadcast: exempt from thread rules
             final_thread_id = thread_id or resolved_entity_id or str(uuid.uuid4())
-        elif act in (Act.ALERT, Act.PROPOSE):
+        elif act_enum in (Act.ALERT, Act.PROPOSE):
             # Starts a thread if replies_to is None. Reuse the same case/entity ID when possible.
             if interact.replies_to is None:
                 final_thread_id = thread_id or resolved_entity_id or str(uuid.uuid4())
@@ -170,12 +185,12 @@ class Blackboard:
             # Non-fresh acts (SUPPORT, CHALLENGE, QUESTION, ACK, WITHDRAW) MUST carry replies_to and valid thread_id
             if interact.replies_to is None:
                 raise ValueError(
-                    f"Act '{act.value}' requires 'interact.replies_to' pointing to a parent event."
+                    f"Act '{act_enum.value}' requires 'interact.replies_to' pointing to a parent event."
                 )
             assert parent_event is not None
             if thread_id is not None and thread_id != parent_event.thread_id:
                 raise ValueError(
-                    f"Thread ID mismatch for act '{act.value}': expected {parent_event.thread_id}, got {thread_id}"
+                    f"Thread ID mismatch for act '{act_enum.value}': expected {parent_event.thread_id}, got {thread_id}"
                 )
             final_thread_id = parent_event.thread_id
 
@@ -204,21 +219,42 @@ class Blackboard:
                                 final_thread_id,
                             )
 
-        # 4. Construct Immutable Event
+        # 4. Oracle price provenance gate – DISABLED per user request
+        price_tick: Optional[int] = None
+        if isinstance(metrics_snapshot, dict):
+            metric_price = metrics_snapshot.get("price") if "price" in metrics_snapshot else metrics_snapshot.get("current_price")
+            if isinstance(metric_price, (int, float)):
+                # Price staleness check removed – agents can publish with any price.
+                # We still attempt to get the price_tick for tracking if available.
+                try:
+                    import constants
+                    import db.db_setup as db_setup
+                    if os.getenv("DATABASE_URL"):
+                        row = db_setup.get_latest_price(constants.SYMBOL)
+                        if row and "price" in row and row["price"] is not None:
+                            price_tick = row.get("updated_at_tick") or tick
+                except Exception as e:
+                    _logger.debug("DB price check skipped: %s", e)
+
+            if price_tick is None:
+                price_tick = metrics_snapshot.get("price_tick") or tick
+
+        # 5. Construct Immutable Event
         event = Event(
             id=event_id,
             thread_id=final_thread_id,
             seq=seq,
             tick=tick,
             sender=sender,
-            act=act,
+            act=act_enum,
             topic=topic,
-            urgency=urgency,
+            urgency=urgency_enum,
             interact=resolved_interact,
             message=message,
             metrics=metrics_snapshot,
             entity_id=resolved_entity_id,
             computed_at_tick=computed_at_tick if computed_at_tick is not None else tick,
+            price_tick=price_tick,
         )
 
         self._recent_event_keys[dedupe_key_str] = event.id
@@ -238,7 +274,14 @@ class Blackboard:
         try:
             target_str = ", ".join(event.interact.to) if event.interact.to else "@all"
             reply_str = f" (reply to event #{event.interact.replies_to[:8]})" if event.interact.replies_to else ""
-            metrics_str = f"\n  📊 Metrics: {event.metrics}" if event.metrics else ""
+            if event.metrics:
+                try:
+                    formatted_metrics = json.dumps(event.metrics, default=str)
+                except Exception:
+                    formatted_metrics = str(event.metrics)
+                metrics_str = f"\n  📊 Metrics: {formatted_metrics}"
+            else:
+                metrics_str = ""
             
             log_entry = (
                 f"┌{'─'*78}\n"
