@@ -953,6 +953,7 @@ async function resetBlackboard() {
 
 function renderMarkdown(content) {
   if (!content) return "";
+  content = normalizeMarkdownText(content);
   if (typeof marked !== "undefined" && typeof marked.parse === "function") {
     try {
       return marked.parse(String(content), { breaks: true, gfm: true });
@@ -979,6 +980,16 @@ function renderMarkdown(content) {
   text = text.replace(/\n/g, '<br/>');
 
   return text;
+}
+
+function normalizeMarkdownText(content) {
+  let normalized = String(content).replace(/\r\n?/g, "\n");
+
+  normalized = normalized.replace(/\\n/g, "\n");
+  normalized = normalized.replace(/##n(?=\s*(?:\*\*|\S))/g, "##\n\n");
+  normalized = normalized.replace(/([\])}:.;])n(?=\s*(?:\*\*|\d+\.\s))/g, "$1\n\n");
+
+  return normalized;
 }
 
 function escapeHtml(str) {
